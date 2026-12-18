@@ -1,0 +1,5 @@
+# your own saved scores and settings
+snake_save.json
+__pycache__/
+*.pyc
+
