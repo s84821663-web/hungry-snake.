@@ -1,0 +1,1119 @@
+import array
+import io
+import json
+import math
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import wave
+import tkinter as tk
+from collections import deque
+from pathlib import Path
+
+try:
+    from tkinter import simpledialog  # asks for your name
+except ImportError:
+    simpledialog = None
+
+try:
+    import winsound  # sound on Windows
+except ImportError:
+    winsound = None
+
+CELL = 24
+BG, PANEL, TEXT, GOLD = "#06122e", "#0d2150", "#f8fafc", "#ffc93c"
+ACCENT, BOARD, GRID = "#3b82f6", "#081a40", "#14306b"
+RED, GRAY = "#ef4444", "#64748b"
+UP, DOWN, LEFT, RIGHT = (0, -1), (0, 1), (-1, 0), (1, 0)
+ARROWS = {"Up": UP, "Down": DOWN, "Left": LEFT, "Right": RIGHT}
+WASD = {"w": UP, "s": DOWN, "a": LEFT, "d": RIGHT}
+PLAYING = ("play", "pause", "over")
+MENUS = ("device", "mode", "modes", "settings", "records", "help", "about")
+
+# pages of the "How to play" screen: (title, lines)
+HELP_PAGES = [
+    ("Goal and points", [
+        "Eat apples to grow longer and score points.",
+        "Red apple: +10 points.",
+        "Golden apple: +50 points (+30 with 2 players).",
+        "  It appears after every 4th apple eaten and",
+        "  vanishes if nobody takes it in time.",
+        "1 player: one apple on the board at a time.",
+        "2 players, Co-op, Vs Computer: two apples.",
+        "A crash means hitting a wall, a rock or a",
+        "snake (your own or the other one).",
+        "In every mode a crash ends the game."]),
+    ("Power-ups", [
+        "A diamond appears after every 3rd apple.",
+        "It vanishes if nobody takes it in time.",
+        "S   Shield: saves you from one crash. The",
+        "      snake stops for a moment and the",
+        "      shield is used up.",
+        "T   Slow time: slows the game for everyone.",
+        "x2  Double points for a short time.",
+        "F   Freeze (2 players only): the rival cannot",
+        "      move for a few seconds and blocks the way.",
+        "Active power-ups show under the score.",
+        "Picking one up does not make you longer."]),
+    ("Rocks and game modes", [
+        "Rocks are solid: hitting one is a crash.",
+        "They appear in Rocks mode and in Levels.",
+        "Modes (Settings > Mode):",
+        "Classic: walls are deadly. Nothing else changes.",
+        "Wrap: walls are not deadly. Leave one side",
+        "  and you come out on the opposite side.",
+        "Speed up: the game gets faster with each apple.",
+        "Rocks: two new rocks appear after every 5th",
+        "  apple, so the board slowly fills up.",
+        "Levels always use the Classic rules."]),
+    ("Game types (Play menu)", [
+        "1 player: beat your best score. Fill the whole",
+        "  board and you win (your fastest time is kept).",
+        "Levels: 5 levels, each with its own walls.",
+        "  Eat 6, 8, 10, 12 and 15 apples to advance.",
+        "  Each level is a bit faster. Finish all to win.",
+        "2 players: green is Player 1, red is Player 2.",
+        "  A crash loses. If the time runs out, the",
+        "  higher score wins. Equal scores are a draw.",
+        "Co-op: both snakes share one score. The game",
+        "  ends when either one crashes.",
+        "Vs Computer: you against a red computer snake."]),
+    ("Controls and settings", [
+        "Laptop: arrows or WASD. Space or Esc pauses.",
+        "  Enter plays again after a game.",
+        "2 players: Player 1 = WASD, Player 2 = arrows.",
+        "Phone: use the touch buttons under the board.",
+        "  The II button pauses.",
+        "Settings: Speed 1-10 (higher is faster), Mode,",
+        "  2P time (30 to 180 seconds), Skin (colour of",
+        "  your snake, Player 2 is always red), Theme,",
+        "  Sound (effects), Music, Computer level",
+        "  (Easy, Medium, Hard).",
+        "Settings are saved automatically."]),
+    ("Records and trophies", [
+        "Records: best score, fastest win, best level,",
+        "  best co-op score and the top 5 scores.",
+        "  Reach the top 5 and you can enter your name.",
+        "Trophies:",
+        "  Full Board: fill the whole board.",
+        "  Hungry: eat 10 apples in one game.",
+        "  Golden Bite: eat a golden apple.",
+        "  Close Call: survive a crash with a shield.",
+        "  Duelist: beat the computer.",
+        "  Team Player: 100 points together in Co-op.",
+        "  Explorer: finish all 5 levels."]),
+    ("Menus and devices", [
+        "Main menu: Play, Settings, Records,",
+        "  How to play and About.",
+        "Play menu: 1 player, Levels, 2 players,",
+        "  Co-op and Vs Computer.",
+        "Windows always uses laptop mode.",
+        "Android always uses phone mode.",
+        "Other systems ask you to pick Laptop or Phone.",
+        "2 players and Co-op need a laptop keyboard.",
+        "Levels and Vs Computer work on both.",
+        "Pause menu: Resume or Menu."]),
+]
+
+# pages of the "About" screen: (title, lines)
+ABOUT_PAGES = [
+    ("About the game", [
+        "Hello, I'm Sadra Pourhanifeh,",
+        "the creator of this game.",
+        "",
+        "This game is inspired by the classic",
+        "Snake game on old Nokia phones.",
+        "By adding new features, I was able to",
+        "bring it up to date.",
+        "",
+        "For example, it runs on computers,",
+        "on Windows, Mac and Linux.",
+        "",
+        "It is built with the Python language."]),
+    ("About Nokia", [
+        "This game was on Nokia phones.",
+        "",
+        "Nokia was founded in 1865 by",
+        "Fredrik Idestam.",
+        "The company is based in Finland.",
+        "",
+        "Nokia started as a paper mill and later",
+        "became one of the best-known mobile",
+        "phone brands in the world."]),
+    ("About Snake", [
+        "Snake was created by Taneli Armanto,",
+        "a Finnish software engineer at Nokia.",
+        "",
+        "It was first released in 1997, on the",
+        "Nokia 6110.",
+        "",
+        "Hungry Snake is our team's redesign",
+        "of that game.",
+        "",
+        "It was made on December 16, 2026 and",
+        "released on GitHub on December 19, 2026."]),
+]
+
+# name, background, panel, main colour, accent, board, grid
+THEMES = [
+    ("Blue Gold", "#06122e", "#0d2150", "#ffc93c", "#3b82f6", "#081a40", "#14306b"),
+    ("Graphite", "#0a0a0a", "#171717", "#f5f5f5", "#a3a3a3", "#101010", "#222222"),
+    ("Emerald", "#020a05", "#071a0f", "#2bff7a", "#1fae5b", "#04120a", "#0c2a18"),
+]
+SKINS = [("Lime", "#a3e635", "#3f6212"), ("Cyan", "#22d3ee", "#155e75"),
+         ("Orange", "#fb923c", "#9a3412"), ("Pink", "#f472b6", "#9d174d")]
+RED_SKIN = (RED, "#7f1d1d")
+MODES = ["Classic", "Wrap", "Speed up", "Rocks"]
+TIMES = [30, 60, 90, 120, 180]
+CPU_LEVELS = ["Easy", "Medium", "Hard"]
+CPU_MISTAKES = (0.25, 0.07, 0.0)
+
+
+def block(x, y, w, h):
+    return {(i, j) for i in range(x, x + w) for j in range(y, y + h)}
+
+
+# (apples needed, walls) for the single-player levels on the 14x14 board
+LEVELS = [
+    (6, set()),
+    (8, block(3, 2, 2, 2) | block(9, 2, 2, 2) | block(3, 10, 2, 2) | block(9, 10, 2, 2)),
+    (10, {(x, 4) for x in range(2, 12) if x not in (6, 7)}
+     | {(x, 10) for x in range(2, 12) if x not in (8, 9)}),
+    (12, {(4, y) for y in range(1, 6)} | {(4, y) for y in range(9, 13)}
+     | {(9, y) for y in range(2, 6)} | {(9, y) for y in range(8, 13)}),
+    (15, {(x, 3) for x in list(range(1, 6)) + list(range(8, 13))}
+     | {(x, 11) for x in list(range(1, 6)) + list(range(8, 13))}
+     | {(2, y) for y in range(5, 10) if y != 7} | {(11, y) for y in range(5, 10) if y != 7}),
+]
+POWERS = {"shield": ("S", "#22d3ee"), "slow": ("T", "#c084fc"),
+          "x2": ("x2", "#fb923c"), "freeze": ("F", "#e0f2fe")}
+TROPHIES = {
+    "board": ("Full Board", "Fill the whole board"),
+    "ten": ("Hungry", "Eat 10 apples in one game"),
+    "golden": ("Golden Bite", "Eat a golden apple"),
+    "shield": ("Close Call", "Survive a crash with a shield"),
+    "duel": ("Duelist", "Beat the computer"),
+    "team": ("Team Player", "Score 100 together in co-op"),
+    "campaign": ("Explorer", "Finish all 5 levels"),
+}
+SOUNDS = {"eat": (880, 50), "gold": (1320, 120), "power": (660, 100),
+          "lose": (220, 300), "win": (1046, 300)}
+WORDS = {
+    "title": "HUNGRY SNAKE", "sub": "MISSION CONTROL",
+    "device": "What are you playing on?",
+    "laptop": "Laptop", "phone": "Phone",
+    "one": "1 player", "two": "2 players", "cpu": "Vs Computer",
+    "settings": "Settings", "records": "Records", "back": "Back",
+    "again": "Play again", "menu": "Menu", "resume": "Resume",
+    "play": "Play", "levels": "Levels", "coop": "Co-op",
+}
+SAVE = Path(__file__).with_name("snake_save.json")
+DEFAULTS = {"best": 0, "scores": [], "best_time": None, "trophies": [],
+            "skin": 0, "sound": True, "speed": 4, "mode": 0, "duration": 60,
+            "name": "", "cpu_level": 1, "theme": 0, "best_coop": 0, "best_level": 0, "music": True}
+
+
+def load():
+    data = dict(DEFAULTS)
+    try:
+        data.update(json.loads(SAVE.read_text()))
+        data["skin"] %= len(SKINS)
+        data["mode"] %= len(MODES)
+        data["cpu_level"] %= len(CPU_LEVELS)
+        data["theme"] %= len(THEMES)
+        data["speed"] = min(10, max(1, int(data["speed"])))
+        if data["duration"] not in TIMES:
+            data["duration"] = 60
+        clean = []
+        for e in data["scores"]:  # older saves stored plain numbers
+            if isinstance(e, int):
+                clean.append({"name": "---", "score": e})
+            elif isinstance(e, dict) and "score" in e:
+                clean.append({"name": str(e.get("name", "---"))[:10], "score": int(e["score"])})
+        data["scores"] = sorted(clean, key=lambda e: -e["score"])[:5]
+        data["name"] = str(data["name"])[:10]
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        data = dict(DEFAULTS)
+    return data
+
+
+def make_song():
+    """A short looping arpeggio, built as a WAV file in memory."""
+    rate = 22050
+    chords = [(110.0, [220.0, 261.63, 329.63]), (87.31, [174.61, 220.0, 261.63]),
+              (130.81, [261.63, 329.63, 392.0]), (98.0, [196.0, 246.94, 293.66])]
+    note, length = int(rate * 0.2), int(rate * 1.6)
+    samples = array.array("h")
+    for bass, notes in chords:
+        for i, k in enumerate((0, 1, 2, 1, 0, 1, 2, 1)):
+            f = notes[k] * 2
+            for n in range(note):
+                t = n / rate
+                v = (0.5 * math.sin(2 * math.pi * f * t)
+                     + 0.12 * math.sin(4 * math.pi * f * t)) * math.exp(-5 * t)
+                pos = i * note + n  # bass note with soft edges
+                fade = min(1, pos / 800, (length - pos) / 800)
+                v += 0.22 * fade * math.sin(2 * math.pi * bass * pos / rate)
+                samples.append(int(max(-1, min(1, v)) * 0.45 * 32767))
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(samples.tobytes())
+    return out.getvalue()
+
+
+def fmt(seconds):
+    return f"{int(seconds) // 60:02}:{int(seconds) % 60:02}"
+
+
+class Snake:
+    def __init__(self, cells, direction, skin):
+        self.cells, self.direction = cells, direction
+        self.color, self.glow = skin[-2], skin[-1]
+        self.turns, self.score, self.dead, self.apples = [], 0, False, 0
+        self.shield, self.x2_left, self.freeze_left = False, 0, 0
+
+    def turn(self, new):
+        last = self.turns[-1] if self.turns else self.direction
+        if new != last and new != (-last[0], -last[1]) and len(self.turns) < 2:
+            self.turns.append(new)
+
+
+class Game:
+    def __init__(self, root):
+        self.root = root
+        root.title("Hungry Snake")
+        self.canvas = tk.Canvas(root, bg=BG, highlightthickness=0)
+        self.canvas.pack(fill="both", expand=True)
+        self.android = ("ANDROID_ROOT" in os.environ or hasattr(sys, "getandroidapilevel")
+                        or sys.platform == "android")
+        self.data = load()
+        self.best = self.data["best"]
+        self.speed, self.duration = self.data["speed"], self.data["duration"]
+        self.skin, self.mode = self.data["skin"], self.data["mode"]
+        self.sound = bool(self.data["sound"])
+        self.theme = self.data["theme"]
+        self.apply_theme()
+        self.cpu_level, self.music = self.data["cpu_level"], bool(self.data["music"])
+        self.backend = "win" if winsound else next(
+            (shutil.which(c) for c in ("afplay", "paplay", "aplay") if shutil.which(c)), None)
+        self.song, self.proc, self.music_run = None, None, False
+        self.level = self.lv_eaten = 0
+        self.entry = None
+        self.help_page = self.about_page = 0
+        self.phone, self.players, self.cpu = self.android, 1, False
+        self.levels = self.coop = False
+        self.snakes, self.buttons, self.sparks = [], [], []
+        self.pressed, self.toast, self.toast_until = None, "", 0
+        self.eaten = self.slow_left = 0
+        self.won = self.ended = False
+        self.elapsed, self.last_tick = 0.0, time.monotonic()
+        root.bind("<Key>", self.on_key)
+        self.canvas.bind("<Button-1>", self.on_click)
+        self.canvas.bind("<Configure>", lambda e: self.draw())
+        root.protocol("WM_DELETE_WINDOW", self.quit)
+        # Windows is always laptop mode and Android is always phone mode,
+        # so the device question is only asked on other systems (Mac, Linux)
+        self.windows = sys.platform == "win32"
+        if self.windows:
+            self.phone = False
+        elif self.android:
+            self.phone = True
+        self.fixed_device = self.windows or self.android
+        self.go("mode" if self.fixed_device else "device")
+        self.loop()
+        self.play_music()
+
+    def apply_theme(self):
+        global BG, PANEL, GOLD, ACCENT, BOARD, GRID
+        _, BG, PANEL, GOLD, ACCENT, BOARD, GRID = THEMES[self.theme]
+        self.canvas.config(bg=BG)
+
+    # ---------- saving, sound, trophies ----------
+    def save(self):
+        self.data.update(best=self.best, speed=self.speed, duration=self.duration,
+                         skin=self.skin, mode=self.mode, sound=self.sound,
+                         cpu_level=self.cpu_level, music=self.music, theme=self.theme)
+        try:
+            SAVE.write_text(json.dumps(self.data))
+        except OSError:
+            pass
+
+    def beep(self, kind):
+        if not self.sound:
+            return
+        freq, ms = SOUNDS[kind]
+        if winsound:
+            def play():
+                try:
+                    winsound.Beep(freq, ms)
+                except (RuntimeError, OSError):
+                    pass
+            threading.Thread(target=play, daemon=True).start()
+        elif kind in ("lose", "win"):
+            try:
+                self.root.bell()
+            except tk.TclError:
+                pass
+
+    def play_music(self):
+        self.stop_music()
+        if not (self.music and self.backend):
+            return
+        try:
+            if self.song is None:
+                self.song = make_song()
+            path = Path(tempfile.gettempdir()) / "orbit_snake_music.wav"
+            path.write_bytes(self.song)
+            if self.backend == "win":  # Windows cannot loop from memory, so use a file
+                winsound.PlaySound(str(path), winsound.SND_FILENAME
+                                   | winsound.SND_ASYNC | winsound.SND_LOOP)
+                return
+        except (OSError, RuntimeError):
+            self.backend = None  # music is not available here; the game goes on
+            return
+        self.music_run = True
+
+        def loop():
+            while self.music_run:
+                try:
+                    self.proc = subprocess.Popen([self.backend, str(path)],
+                                                 stdout=subprocess.DEVNULL,
+                                                 stderr=subprocess.DEVNULL)
+                except OSError:
+                    return
+                self.proc.wait()
+        threading.Thread(target=loop, daemon=True).start()
+
+    def stop_music(self):
+        self.music_run = False
+        if self.backend == "win":
+            try:
+                winsound.PlaySound(None, winsound.SND_PURGE)
+            except RuntimeError:
+                pass
+        elif self.proc:
+            try:
+                self.proc.terminate()
+            except OSError:
+                pass
+
+    def quit(self):
+        self.stop_music()
+        self.root.destroy()
+
+    def unlock(self, key):
+        if key not in self.data["trophies"]:
+            self.data["trophies"].append(key)
+            self.toast = f"Trophy: {TROPHIES[key][0]}"
+            self.toast_until = time.monotonic() + 2.5
+            self.save()
+
+    # ---------- layout ----------
+    def resize(self):
+        playing = self.state in PLAYING
+        big = self.players == 2 and playing
+        self.cols, self.rows = ((20, 18) if self.phone else (32, 24)) if big else (14, 14)
+        self.w, self.h = (self.cols * CELL, self.rows * CELL + 50) if big else (
+            480, 400 if playing else (700 if self.state == "settings" else 620 if self.state == "records" else 530))
+        if self.phone:
+            self.h = self.rows * CELL + 340 if playing else 840  # touch buttons
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        if self.android:
+            self.root.geometry(f"{sw}x{sh}+0+0")
+        else:
+            fit = min(1 if big else .9, sw * .9 / self.w,
+                      sh * (.85 if big else .8) / self.h)
+            self.root.geometry(f"{int(self.w * fit)}x{int(self.h * fit)}")
+
+    def go(self, state):
+        self.state = state
+        self.resize()
+        self.draw()
+
+    # ---------- game ----------
+    def new_game(self, players, cpu=False, levels=False, coop=False):
+        self.players, self.cpu, self.levels, self.coop = players, cpu, levels, coop
+        self.level = self.lv_eaten = 0
+        self.state = "play"
+        self.resize()  # sets the board size for this mode
+        mid = self.rows // 2
+        self.snakes = [Snake([(5, mid), (4, mid), (3, mid)], RIGHT, SKINS[self.skin])]
+        if players == 2:
+            c = self.cols
+            self.snakes.append(Snake([(c - 6, mid), (c - 5, mid), (c - 4, mid)], LEFT, RED_SKIN))
+        self.names = ["You", "CPU"] if cpu else ["Player 1", "Player 2"]
+        self.walls, self.apples, self.gold, self.power = set(), [], None, None
+        self.eaten, self.gold_left, self.slow_left = 0, 0, 0
+        self.won = self.ended = False
+        self.crashed = []
+        self.elapsed, self.last_tick = 0.0, time.monotonic()
+        self.time_left = self.duration * 1000  # milliseconds
+        self.sparks = []
+        self.go("play")
+        if levels:
+            self.start_level()
+        else:
+            self.fill_apples()
+
+    def fill_apples(self):
+        # one apple for a single player, two apples for two players
+        while len(self.apples) < self.players:
+            cell = self.free_cell()
+            if cell is None:
+                break
+            self.apples.append(cell)
+
+    def free_cell(self):
+        used = set(self.walls) | set(self.apples) | {self.gold}
+        if self.power:
+            used.add(self.power[1])
+        for s in self.snakes:
+            used.update(s.cells)
+        taken, used = used, set(used)
+        for s in self.snakes:
+            hx, hy = s.cells[0]  # keep space in front of each head
+            used.update((hx + s.direction[0] * i, hy + s.direction[1] * i)
+                        for i in range(1, 6))
+        grid = [(x, y) for x in range(self.cols) for y in range(self.rows)]
+        free = [c for c in grid if c not in used]
+        if not free:  # board almost full: any empty cell will do
+            free = [c for c in grid if c not in taken]
+        return random.choice(free) if free else None
+
+    def rule(self):
+        return 0 if self.levels else self.mode  # levels always use classic rules
+
+    def start_level(self):
+        mid = self.rows // 2
+        sn = self.snakes[0]
+        sn.cells, sn.direction, sn.turns = [(5, mid), (4, mid), (3, mid)], RIGHT, []
+        self.walls, self.apples = set(LEVELS[self.level][1]), []
+        self.gold = self.power = None
+        self.lv_eaten = 0
+        self.fill_apples()
+
+    def next_cell(self, x, y, d):
+        x, y = x + d[0], y + d[1]
+        return (x % self.cols, y % self.rows) if self.rule() == 1 else (x, y)
+
+    def inside(self, c):
+        return 0 <= c[0] < self.cols and 0 <= c[1] < self.rows
+
+    def ai_turn(self, sn):
+        """Computer player: walk the shortest safe path to the nearest pickup."""
+        blocked = set(self.walls)
+        for s in self.snakes:
+            blocked.update(s.cells[:-1])
+        goals = set(self.apples)
+        if self.cpu_level > 0:  # the easy computer ignores bonuses
+            goals.add(self.gold)
+            if self.power:
+                goals.add(self.power[1])
+        back = (-sn.direction[0], -sn.direction[1])
+
+        def around(cell):
+            for d in (UP, DOWN, LEFT, RIGHT):
+                n = self.next_cell(cell[0], cell[1], d)
+                if self.inside(n) and n not in blocked:
+                    yield d, n
+
+        head = sn.cells[0]
+        seen, queue, choice = {head}, deque(), None
+        for d, n in around(head):
+            if d != back:
+                seen.add(n)
+                queue.append((n, d))
+        while queue:
+            cell, first = queue.popleft()
+            if cell in goals:
+                choice = first
+                break
+            for _, n in around(cell):
+                if n not in seen:
+                    seen.add(n)
+                    queue.append((n, first))
+        steps = {d: n for d, n in around(head) if d != back}
+
+        def room(start, limit):  # how much free space is behind this step
+            seen2, q = {start, head}, deque([start])
+            while q and len(seen2) < limit + 2:
+                for _, n in around(q.popleft()):
+                    if n not in seen2:
+                        seen2.add(n)
+                        q.append(n)
+            return len(seen2) - 2
+
+        if self.cpu_level == 2 and choice in steps:  # hard: never trap itself
+            limit = len(sn.cells) + 6
+            if room(steps[choice], limit) < limit:
+                choice = max(steps, key=lambda d: room(steps[d], limit))
+        if choice is None or (steps and random.random() < CPU_MISTAKES[self.cpu_level]):
+            choice = random.choice(list(steps)) if steps else sn.direction
+        sn.turns = [choice]
+
+    def spawn_power(self):
+        kinds = ["shield", "slow", "x2"] + (["freeze"] if self.players == 2 else [])
+        cell = self.free_cell()
+        if cell:
+            self.power = [random.choice(kinds), cell, 70]
+
+    def take_power(self, sn):
+        kind = self.power[0]
+        self.power = None
+        self.beep("power")
+        if kind == "shield":
+            sn.shield = True
+        elif kind == "slow":
+            self.slow_left = 40
+        elif kind == "x2":
+            sn.x2_left = 40
+        elif kind == "freeze" and len(self.snakes) == 2:
+            self.snakes[1 - self.snakes.index(sn)].freeze_left = 14
+
+    def burst(self, cell, color):
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)):
+            self.sparks.append([cell[0] * CELL + 12, cell[1] * CELL + 62, dx * 7, dy * 7, 5, color])
+
+    def step(self):
+        if self.cpu:
+            self.ai_turn(self.snakes[1])
+        moves = []
+        for s in self.snakes:
+            if s.freeze_left > 0:  # frozen snakes stay put
+                continue
+            if s.turns:
+                s.direction = s.turns.pop(0)
+            head = self.next_cell(*s.cells[0], s.direction)
+            moves.append((s, head, head == self.gold or head in self.apples))
+        movers = {m[0] for m in moves}
+        bodies = set()
+        for s in self.snakes:
+            if s not in movers:
+                bodies.update(s.cells)
+        for s, head, eats in moves:
+            bodies.update(s.cells if eats else s.cells[:-1])
+        heads = [m[1] for m in moves]
+        held = []
+        for s, head, eats in moves:
+            s.dead = (not self.inside(head) or head in bodies
+                      or head in self.walls or heads.count(head) > 1)
+            if s.dead and s.shield:  # the shield absorbs one crash
+                s.shield = s.dead = False
+                held.append(s)
+                self.unlock("shield")
+        dead = [i for i, s in enumerate(self.snakes) if s.dead]
+        moves = [m for m in moves if not m[0].dead and m[0] not in held]
+        if dead:
+            self.crashed = dead  # in every mode a crash ends the game
+            self.finish()
+            return
+
+        for s in self.snakes:
+            s.x2_left = max(0, s.x2_left - 1)
+            s.freeze_left = max(0, s.freeze_left - 1)
+        self.slow_left = max(0, self.slow_left - 1)
+        heads = [m[1] for m in moves]
+        if self.gold:
+            self.gold_left -= 1
+            if self.gold_left <= 0 and self.gold not in heads:
+                self.gold = None
+        if self.power:
+            self.power[2] -= 1
+            if self.power[2] <= 0 and self.power[1] not in heads:
+                self.power = None
+
+        for s, head, eats in moves:
+            s.cells.insert(0, head)
+            if not eats:
+                s.cells.pop()
+            else:
+                mult = 2 if s.x2_left > 0 else 1
+                if head == self.gold:
+                    s.score += (30 if self.players == 2 else 50) * mult
+                    self.gold = None
+                    self.unlock("golden")
+                    self.beep("gold")
+                else:
+                    s.score += 10 * mult
+                    s.apples += 1
+                    self.eaten += 1
+                    self.lv_eaten += 1
+                    self.apples.remove(head)
+                    self.beep("eat")
+                    if s is self.snakes[0] and s.apples >= 10:
+                        self.unlock("ten")
+                    if self.rule() == 3 and self.eaten % 5 == 0:  # Rocks mode
+                        for _ in range(2):
+                            cell = self.free_cell()
+                            if cell:
+                                self.walls.add(cell)
+                    if self.eaten % 4 == 0:
+                        self.fill_apples()  # the red apple gets a cell first
+                        self.gold = self.free_cell()
+                        self.gold_left = 45 if self.players == 1 else 65
+                    if self.eaten % 3 == 0 and not self.power:
+                        self.spawn_power()
+                self.burst(head, s.color)
+            if self.power and head == self.power[1]:
+                self.take_power(s)
+        self.fill_apples()
+        if not self.coop:
+            self.best = max([self.best] + [s.score for s in self.snakes])
+        if self.levels and self.lv_eaten >= LEVELS[self.level][0]:
+            if self.level == len(LEVELS) - 1:
+                self.won, self.gold = True, None
+                self.finish()
+                return
+            self.level += 1
+            self.toast, self.toast_until = f"Level {self.level + 1}", time.monotonic() + 2
+            self.start_level()
+            return
+        if self.players == 1 and len(self.snakes[0].cells) >= self.cols * self.rows - len(self.walls):
+            self.won, self.gold = True, None
+            self.finish()
+
+    def ask_name(self):
+        entry = self.entry
+        if not entry:
+            return
+        name = None
+        if simpledialog:
+            try:
+                name = simpledialog.askstring("New high score!", "Your name (max 10 letters):",
+                                              initialvalue=entry["name"], parent=self.root)
+            except Exception:  # no dialog support (some phones): keep the default name
+                name = None
+        name = (name or "").strip()[:10]
+        if name:
+            entry["name"] = self.data["name"] = name
+            self.save()
+        self.entry = None
+
+    def winner(self):
+        """0 or 1, or None for a draw: a crash loses, otherwise the higher score wins."""
+        if self.crashed:
+            return None if len(self.crashed) == 2 else 1 - self.crashed[0]
+        one, two = (s.score for s in self.snakes)
+        return None if one == two else (0 if one > two else 1)
+
+    def finish(self):
+        if self.ended:
+            return
+        self.ended, self.state = True, "over"
+        d = self.data
+        me = self.snakes[0]
+        if self.coop:
+            total = sum(s.score for s in self.snakes)
+            d["best_coop"] = max(d["best_coop"], total)
+            if total >= 100:
+                self.unlock("team")
+            self.beep("lose")
+        elif self.players == 1:
+            if self.levels:
+                d["best_level"] = max(d["best_level"], len(LEVELS) if self.won else self.level + 1)
+            if self.won:
+                self.unlock("campaign" if self.levels else "board")
+                old = d["best_time"]
+                if not self.levels and (old is None or self.elapsed < old):
+                    d["best_time"] = int(self.elapsed)
+            self.beep("win" if self.won else "lose")
+            scores = d["scores"]
+            if me.score > 0 and (len(scores) < 5 or me.score > scores[-1]["score"]):
+                self.entry = {"name": d["name"] or "Player", "score": me.score}
+                d["scores"] = sorted(scores + [self.entry], key=lambda e: -e["score"])[:5]
+                self.root.after(500, self.ask_name)
+        else:
+            if self.cpu and self.winner() == 0:
+                self.unlock("duel")
+            self.beep("win" if self.winner() is not None else "lose")
+        self.save()
+
+    def delay(self):
+        ms = 260 - 20 * self.speed
+        if self.rule() == 2:  # Speed up: faster with every apple
+            ms -= 5 * self.eaten
+        if self.levels:
+            ms -= 8 * self.level
+        ms = max(55, ms)
+        return int(ms * 1.7) if self.slow_left > 0 else ms
+
+    def loop(self):
+        now = time.monotonic()
+        if self.state == "play":  # paused time does not count
+            self.elapsed += min(now - self.last_tick, 0.5)
+        self.last_tick = now
+        ms = self.delay()
+        if self.state == "play":
+            self.step()
+            if self.state == "play" and self.players == 2 and not self.coop:
+                self.time_left -= ms
+                if self.time_left <= 0:
+                    self.finish()
+            self.draw()
+        self.root.after(ms, self.loop)
+
+    # ---------- input ----------
+    def press(self, action):
+        if self.windows and (action == "phone" or isinstance(action, tuple)):
+            return  # no phone mode or touch buttons on Windows
+        if self.android and action == "laptop":
+            return  # no laptop mode on Android
+        if isinstance(action, tuple):
+            if self.state == "play":
+                self.pressed = action
+                self.root.after(150, lambda: setattr(self, "pressed", None))
+                self.snakes[0].turn(action)
+                self.draw()
+            return
+        if action in ("laptop", "phone"):
+            self.phone = action == "phone"
+            self.go("mode")
+        elif action == "time":
+            self.duration = TIMES[(TIMES.index(self.duration) + 1) % len(TIMES)]
+            self.save()
+        elif action == "speed":
+            self.speed = self.speed % 10 + 1
+            self.save()
+        elif action == "gamemode":
+            self.mode = (self.mode + 1) % len(MODES)
+            self.save()
+        elif action == "skin":
+            self.skin = (self.skin + 1) % len(SKINS)
+            self.save()
+        elif action == "theme":
+            self.theme = (self.theme + 1) % len(THEMES)
+            self.apply_theme()
+            self.save()
+        elif action == "sound":
+            self.sound = not self.sound
+            self.save()
+        elif action == "music":
+            self.music = not self.music
+            self.save()
+            self.play_music()
+        elif action == "cpulevel":
+            self.cpu_level = (self.cpu_level + 1) % len(CPU_LEVELS)
+            self.save()
+        elif action == "play":
+            self.go("modes")
+        elif action == "help":
+            self.help_page = 0
+            self.go("help")
+        elif action == "about":
+            self.about_page = 0
+            self.go("about")
+        elif action in ("aboutnext", "aboutprev"):
+            step = 1 if action == "aboutnext" else -1
+            self.about_page = min(len(ABOUT_PAGES) - 1, max(0, self.about_page + step))
+        elif action in ("helpnext", "helpprev"):
+            step = 1 if action == "helpnext" else -1
+            self.help_page = min(len(HELP_PAGES) - 1, max(0, self.help_page + step))
+        elif action in ("one", "two", "cpu", "levels", "coop"):
+            self.new_game(1 if action in ("one", "levels") else 2, action == "cpu",
+                          action == "levels", action == "coop")
+        elif action == "again":
+            self.new_game(self.players, self.cpu, self.levels, self.coop)
+        elif action in ("pausebtn", "resume"):
+            self.state = "pause" if self.state == "play" else "play"
+        else:
+            self.go(action)
+        self.draw()
+
+    def on_key(self, event):
+        if self.android:
+            return  # keyboard controls belong to laptop mode
+        key = event.keysym if len(event.keysym) > 1 else event.keysym.lower()
+        if self.state in ("help", "about") and key in ("Left", "Right", "Escape"):
+            name = self.state  # "help" or "about"
+            self.press({"Left": name + "prev", "Right": name + "next", "Escape": "mode"}[key])
+        elif key in ("Escape", "space"):
+            if self.state in ("play", "pause"):
+                self.press("pausebtn")
+        elif key == "Return" and self.state == "over":
+            self.press("again")
+        elif self.state == "play" and (key in ARROWS or key in WASD):
+            way = ARROWS.get(key) or WASD[key]
+            two = self.players == 2 and not self.cpu
+            # WASD = Player 1, arrows = Player 2 (both keys work alone or vs CPU)
+            self.snakes[1 if two and key in ARROWS else 0].turn(way)
+
+    def on_click(self, event):
+        x = (event.x - self.ox) / self.scale
+        y = (event.y - self.oy) / self.scale
+        for (x1, y1, x2, y2), action in self.buttons:
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                self.press(action)
+                break
+
+    # ---------- drawing ----------
+    def text(self, key, x, y, size=18, color=TEXT, anchor="center"):
+        value = WORDS.get(key, key)
+        # negative size means pixels, so text scales with the window
+        self.canvas.create_text(x, y, text=value, fill=color,
+                                font=("Tahoma", -max(8, int(size * 1.3 * self.scale)), "bold"),
+                                anchor=anchor)
+
+    def rect(self, x1, y1, x2, y2, fill, outline=""):
+        self.canvas.create_rectangle(x1, y1, x2, y2, fill=fill, outline=outline, width=2)
+
+    def oval(self, x, y, r, color, outline=""):
+        self.canvas.create_oval(x - r, y - r, x + r, y + r, fill=color,
+                                outline=outline, width=2)
+
+    def button(self, box, action, label=None):
+        self.buttons.append((box, action))
+        x1, y1, x2, y2 = box
+        k = 12
+        self.canvas.create_polygon(
+            x1 + k, y1, x2, y1, x2, y2 - k, x2 - k, y2, x1, y2, x1, y1 + k,
+            fill=PANEL, outline=GOLD, width=2)
+        if label:
+            self.text(label, (x1 + x2) / 2, (y1 + y2) / 2)
+
+    def stack(self, items, top, step=66):
+        cx = self.w / 2
+        for i, (action, label) in enumerate(items):
+            y = top + i * step
+            self.button((cx - 130, y, cx + 130, y + step - 12), action, label)
+
+    def tags(self, sn):
+        parts = ["SHIELD"] if sn.shield else []
+        parts += ["x2"] if sn.x2_left > 0 else []
+        parts += ["FROZEN"] if sn.freeze_left > 0 else []
+        parts += ["SLOW"] if self.slow_left > 0 else []
+        return " ".join(parts)
+
+    def draw_board(self):
+        c = self.canvas
+        self.rect(0, 50, self.cols * CELL, 50 + self.rows * CELL, BOARD, GOLD)
+        self.rect(3, 53, self.cols * CELL - 3, 47 + self.rows * CELL, "", ACCENT)
+        for x in range(1, self.cols):
+            c.create_line(x * CELL, 50, x * CELL, 50 + self.rows * CELL, fill=GRID)
+        for y in range(1, self.rows):
+            c.create_line(0, 50 + y * CELL, self.cols * CELL, 50 + y * CELL, fill=GRID)
+        mid = lambda cell: (cell[0] * CELL + 12, cell[1] * CELL + 62)
+        for wall in self.walls:
+            x, y = mid(wall)
+            self.oval(x, y, 11, "#78716c")
+            self.oval(x - 3, y - 3, 3, "#57534e")
+            self.oval(x + 4, y + 3, 2, "#a8a29e")
+        for apple, color in [(a, RED) for a in self.apples] + [(self.gold, GOLD)]:
+            if apple:
+                x, y = mid(apple)
+                self.oval(x - 3, y + 1, 8, color)
+                self.oval(x + 3, y + 1, 8, color)
+                c.create_line(x, y - 5, x + 3, y - 11, fill="#78350f", width=2)
+        if self.power and (self.power[2] > 12 or self.power[2] % 2):
+            x, y = mid(self.power[1])
+            label, color = POWERS[self.power[0]]
+            c.create_polygon(x, y - 11, x + 11, y, x, y + 11, x - 11, y,
+                             fill=color, outline=TEXT, width=2)
+            self.text(label, x, y, 8, BG)
+        for p in self.sparks:
+            p[0] += p[2]
+            p[1] += p[3]
+            p[4] -= 1
+            if p[4] > 0:
+                self.oval(p[0], p[1], p[4], p[5])
+        self.sparks = [p for p in self.sparks if p[4] > 0]
+        for snake in self.snakes:
+            points = [mid(cell) for cell in snake.cells]
+            if len(points) > 1:
+                c.create_line(points, width=23 * self.scale, fill=snake.glow,
+                              capstyle="round", joinstyle="round")
+                c.create_line(points, width=15 * self.scale, fill=snake.color,
+                              capstyle="round", joinstyle="round")
+            for px, py in points[2::2]:
+                self.oval(px, py, 3, snake.glow)
+            if self.won:
+                c.create_line(points[0], points[-1], width=11 * self.scale,
+                              fill=snake.color, capstyle="round")
+            x, y = points[0]
+            dx, dy = snake.direction
+            c.create_line(x, y, x + dx * 18, y + dy * 18, fill="#f43f5e", width=2)
+            self.oval(x, y, 11, "#bae6fd" if snake.freeze_left > 0 else snake.color)
+            if snake.shield:
+                self.oval(x, y, 15, "", "#22d3ee")
+            for side in (-5, 5):
+                ex, ey = x + dx * 3 - dy * side, y + dy * 3 + dx * side
+                self.oval(ex, ey, 4, TEXT)
+                self.oval(ex, ey, 2, BG)
+
+    def draw_menu(self, cx):
+        self.text("sub", cx, 105, 12, GRAY)
+        self.text("title", cx, 70, 34, GOLD)
+        if self.state == "device":
+            self.text("device", cx, 150)
+            self.stack([("laptop", "laptop"), ("phone", "phone")], 190)
+        elif self.state == "mode":
+            items = [("play", "play"), ("settings", "settings"), ("records", "records"),
+                     ("help", "How to play"), ("about", "About")]
+            if not self.fixed_device:
+                items.append(("device", "back"))
+            self.stack(items, 140, 62)
+        elif self.state == "about":
+            title, lines = ABOUT_PAGES[self.about_page]
+            self.text(f"{title}  ({self.about_page + 1}/{len(ABOUT_PAGES)})", cx, 135, 16, GOLD)
+            for i, line in enumerate(lines):
+                self.text(line, cx, 175 + i * 26, 14)
+            if self.about_page > 0:
+                self.button((16, 478, 146, 520), "aboutprev", "Prev")
+            self.button((cx - 65, 478, cx + 65, 520), "mode", "back")
+            if self.about_page < len(ABOUT_PAGES) - 1:
+                self.button((self.w - 146, 478, self.w - 16, 520), "aboutnext", "Next")
+        elif self.state == "modes":
+            items = [("one", "one"), ("levels", "levels")]
+            if not self.phone:  # two people share one keyboard
+                items += [("two", "two"), ("coop", "coop")]
+            items += [("cpu", "cpu"), ("mode", "back")]
+            self.stack(items, 140, 62)
+        elif self.state == "settings":
+            music = ("On" if self.music else "Off") if self.backend else "n/a"
+            self.stack([("speed", f"Speed: {self.speed}"),
+                        ("gamemode", f"Mode: {MODES[self.mode]}"),
+                        ("time", f"2P time: {self.duration}s"),
+                        ("skin", f"Skin: {SKINS[self.skin][0]}"),
+                        ("theme", f"Theme: {THEMES[self.theme][0]}"),
+                        ("sound", f"Sound: {'On' if self.sound else 'Off'}"),
+                        ("music", f"Music: {music}"),
+                        ("cpulevel", f"Computer: {CPU_LEVELS[self.cpu_level]}"),
+                        ("mode", "back")], 115, 62)
+        elif self.state == "help":
+            title, lines = HELP_PAGES[self.help_page]
+            self.text(f"{title}  ({self.help_page + 1}/{len(HELP_PAGES)})", cx, 135, 16, GOLD)
+            for i, line in enumerate(lines):
+                self.text(line, 24, 168 + i * 25, 12, anchor="w")
+            if self.help_page > 0:
+                self.button((16, 478, 146, 520), "helpprev", "Prev")
+            self.button((cx - 65, 478, cx + 65, 520), "mode", "back")
+            if self.help_page < len(HELP_PAGES) - 1:
+                self.button((self.w - 146, 478, self.w - 16, 520), "helpnext", "Next")
+        else:
+            d = self.data
+            self.text("Records", cx, 60, 30, GOLD)
+            best = fmt(d["best_time"]) if d["best_time"] is not None else "--:--"
+            self.text(f"Best score: {self.best}     Fastest win: {best}", cx, 105, 14)
+            self.text(f"Best level: {d['best_level']}/{len(LEVELS)}     Best co-op: {d['best_coop']}", cx, 130, 14)
+            self.text("Top scores", cx, 175, 15, GOLD)
+            for i, e in enumerate(d["scores"] or [{"name": "-", "score": ""}]):
+                self.text(f"{i + 1}. {e['name']}   {e['score']}", cx, 203 + i * 24, 13)
+            self.text("Trophies", cx, 345, 15, GOLD)
+            for i, (key, (name, info)) in enumerate(TROPHIES.items()):
+                got = key in d["trophies"]
+                self.text(f"{'[x]' if got else '[ ]'} {name}: {info}", cx,
+                          373 + i * 26, 12, GOLD if got else GRAY)
+            self.button((cx - 130, 565, cx + 130, 608), "mode", "back")
+
+    def draw_hud(self, cx):
+        if self.players == 1:
+            me = self.snakes[0]
+            self.text(f"Score: {me.score}", 90, 16, 15, me.color)
+            self.text(f"Time {fmt(self.elapsed)}", 90, 37, 12)
+            best = (f"Level {self.level + 1}: {self.lv_eaten}/{LEVELS[self.level][0]}"
+                    if self.levels else f"Best: {self.best}")
+            self.text(best, self.w - 90, 16, 13 if self.levels else 14, GOLD)
+            self.text(self.tags(me), self.w - 90, 37, 11, "#22d3ee")
+        else:
+            one, two = (s.score for s in self.snakes)
+            narrow = self.w < 600
+            for i, sn in enumerate(self.snakes):
+                x = (75 if narrow else 90) if i == 0 else self.w - (75 if narrow else 90)
+                self.text(f"{self.names[i]}: {sn.score}", x, 18, 18, sn.color)
+                self.text(self.tags(sn), x, 40, 10, "#22d3ee")
+            secs = int(self.elapsed) if self.coop else max(0, (self.time_left + 999) // 1000)
+            clock = f"{secs // 60}:{secs % 60:02}"
+            if narrow:
+                self.text(clock, cx, 42, 14, GOLD)
+                self.button((cx - 35, 4, cx + 35, 28), "pausebtn", "II")
+                return
+            self.text(clock, cx - 130, 25, 20, GOLD)
+            lead = "Tie" if one == two else f"{self.names[0 if one > two else 1]} leads"
+            self.text(f"Team: {one + two}" if self.coop else lead, cx + 130, 25, 14)
+        self.button((cx - 45, 8, cx + 45, 42), "pausebtn", "II")
+
+    def draw_dpad(self, cx):
+        c = self.canvas
+        mx, my = cx, 60 + self.rows * CELL + 134
+        for way in (UP, DOWN, LEFT, RIGHT):
+            on = self.pressed == way
+            ux, uy = way  # outwards from the centre
+            pts = []
+            # (distance from centre, sideways); doubled points stay sharp
+            for d, side in ((22, 0), (52, -38), (128, -38), (128, 38), (52, 38)):
+                pts += [mx + ux * d - uy * side, my + uy * d + ux * side] * 2
+            c.create_polygon(pts, smooth=True, fill=GOLD if on else PANEL,
+                             outline=GOLD, width=3 * self.scale)
+            tri = []
+            for d, side in ((106, 0), (82, -15), (82, 15)):
+                tri += [mx + ux * d - uy * side, my + uy * d + ux * side]
+            c.create_polygon(tri, fill=BG if on else ACCENT)
+            x, y = mx + ux * 78, my + uy * 78
+            self.buttons.append(((x - 48, y - 48, x + 48, y + 48), way))
+
+    def draw_popup(self, cx):
+        self.buttons = []
+        self.rect(cx - 170, 130, cx + 170, 390, BG, GOLD)
+        title = "Paused"
+        if self.state == "over":
+            if self.players == 1:
+                title = "You win!" if self.won else "Game over"
+                info = (f"Level {self.level + 1}   {fmt(self.elapsed)}" if self.levels
+                        else f"You played {fmt(self.elapsed)}")
+                self.text(info, cx, 208, 16)
+            elif self.coop:
+                title = "Game over"
+                self.text(f"Team score: {sum(s.score for s in self.snakes)}   {fmt(self.elapsed)}",
+                          cx, 208, 16)
+            else:
+                one, two = (s.score for s in self.snakes)
+                win = self.winner()
+                title = "Draw!" if win is None else f"{self.names[win]} wins!"
+                info = f"{one}  -  {two}"
+                if self.crashed:
+                    who = "Both" if len(self.crashed) == 2 else self.names[self.crashed[0]]
+                    info += f"   |   {who} crashed"
+                self.text(info, cx, 208, 14)
+        self.text(title, cx, 175, 28, GOLD)
+        first = "resume" if self.state == "pause" else "again"
+        self.stack([(first, first), ("modes", "menu")], 230)
+
+    def draw(self):
+        c = self.canvas
+        c.delete("all")
+        self.buttons = []
+        ww, wh = max(c.winfo_width(), 2), max(c.winfo_height(), 2)
+        self.scale = min(ww / self.w, wh / self.h)
+        self.ox = (ww - self.w * self.scale) / 2
+        self.oy = (wh - self.h * self.scale) / 2
+        cx = self.w / 2
+        if self.state in MENUS:
+            self.draw_menu(cx)
+        else:
+            self.draw_board()
+            c.addtag_all("board")  # centre the board under the top bar
+            c.move("board", (self.w - self.cols * CELL) / 2, 0)
+            self.draw_hud(cx)
+            if time.monotonic() < self.toast_until:
+                self.text(self.toast, cx, 75, 15, GOLD)
+            if self.phone:
+                self.draw_dpad(cx)
+            if self.state in ("pause", "over"):
+                self.draw_popup(cx)
+        # scale shapes and positions to the window size
+        c.scale("all", 0, 0, self.scale, self.scale)
+        c.move("all", self.ox, self.oy)
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    Game(root)
+    root.mainloop()
+
